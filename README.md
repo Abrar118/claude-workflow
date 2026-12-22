@@ -179,6 +179,31 @@ Merge this into `~/.claude/settings.json` so Claude only loads Uncodixfy when yo
 
 Use it for a requested cleanup pass. Choose one primary design skill per task to avoid conflicting style rules. The override preserves the upstream skill files when you update them.
 
+## Antigravity CLI
+
+The parts that also work in Google's [Antigravity CLI](https://antigravity.google/docs/cli/plugins) (`agy`) install as one plugin, from a clone:
+
+```bash
+node antigravity/install.mjs
+```
+
+It needs Node 22.13 or newer. Run it again after a `git pull` to update. It prints the few lines to add to `settings.json` for the status line.
+
+| | In Antigravity |
+| --- | --- |
+| **safety-guard** | Blocks the same risky commands, `.env` edits and PR merges. `agy` skips a hook's question when tool permission is `always-proceed`, so it blocks and tells you what to reply, such as `allow force push`. That covers your next turn only, and only that kind of action. |
+| **push-preflight** | Same: a push whose format, lint or type checks fail is blocked. |
+| **format-on-edit** | Same: runs the project's own formatter after each edit. |
+| **done-check** | Same: in NestJS repos, asks once for the e2e specs, a live endpoint and Swagger before "done" or a PR. |
+| **Status line** | Repo and branch, context bar, 5-hour and weekly use of the model you are on. `agy` shows the model itself. |
+| **Skills** | All five: changelog, create-gh-pr, create-gitlab-mr, repo-code-review, verify-outside-feedback. |
+
+The plugin runs the same mod files as Claude Code, through a small adapter (`antigravity/run.mjs`), so a fix in `mods/` reaches both. Turn one off with `"enabled": false` under its name in the plugin's `hooks.json`.
+
+Not ported: `agent-panel`, `prompt-deck`, `prompt-queue`, `pipelines`, `assumption-log`, `turn-meter` and `limit-guard` draw on the screen or need Claude Code's own events, which `agy` plugins do not have. `progress-guard` is not needed: `agy` shows its own step list.
+
+Tests: `node --test antigravity/tests/*.test.mjs`
+
 ## How I use it all
 
 See [WORKFLOW.md](WORKFLOW.md).
@@ -189,6 +214,7 @@ See [WORKFLOW.md](WORKFLOW.md).
 .claude-plugin/marketplace.json   makes this repo installable with /plugin
 mods/<name>/                      one folder per mod (manifest, hooks, tests)
 plugins/<name>/                   my skills, packaged as plugins
+antigravity/                      the Antigravity CLI plugin: adapter, status line, installer
 statusline/                       status line scripts (sh, and PowerShell for Windows)
 CLAUDE.md                         my global instructions
 settings.example.json             the relevant parts of my settings.json

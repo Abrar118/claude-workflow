@@ -1,0 +1,7 @@
+{
+  "name": "claude-workflow",
+  "displayName": "Claude workflow",
+  "version": "0.1.0",
+  "description": "safety-guard, push-preflight, format-on-edit and done-check from the Claude Code mods, plus the workflow skills.",
+  "repository": "https://github.com/Abrar118/claude-workflow"
+}
