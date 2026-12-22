@@ -1,0 +1,8 @@
+{
+  "name": "workflow-skills",
+  "version": "0.1.0",
+  "description": "Skills for the last mile: create-gitlab-mr, create-gh-pr, repo-code-review and changelog.",
+  "author": {
+    "name": "Abrar118"
+  }
+}

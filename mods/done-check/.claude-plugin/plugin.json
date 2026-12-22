@@ -1,0 +1,7 @@
+{
+  "name": "done-check",
+  "version": "0.1.0",
+  "description": "In a NestJS repo, holds Claude back once from saying done or opening an MR until the affected e2e specs, a live endpoint and Swagger were checked after the last source edit.",
+  "types": "./types/index.d.ts",
+  "author": { "name": "Abrar118" }
+}

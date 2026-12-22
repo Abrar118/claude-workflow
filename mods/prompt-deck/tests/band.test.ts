@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { issueOf, parseGit, parsePr } from '../hooks/register'
+import { parseGit } from '../hooks/register'
 
 const BAND = {
   plugin: 'prompt-deck',
@@ -8,40 +8,51 @@ const BAND = {
   props: { hasSurvey: false, isWorking: false, maxRows: 8, bodyColumns: 80, scroll: { offset: 0, bodyRows: 8 }, view: {} },
 } as const
 
-test('the band draws its four rows with icons and meters on both surfaces', async ($, on) => {
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '# branch.head main\n# branch.ab +0 -0\n', stderr: '' } }))
-  mock.clock(on, { now: 1000 })
-  on('session.cwd', () => ({ value: '/repo' }))
-  on('session.start', () => ({ cwd: '/repo' }))
-  on('session.usage', () => ({
-    value: {
-      startedAt: 0,
-      context: { percent: 12, tokens: 24_000, window: 200_000 },
-      rateLimits: [{ kind: 'five_hour', percentUsed: 37 }, { kind: 'seven_day', percentUsed: 19 }],
-      cost: { usd: 1.94 },
-    },
-  }))
-  on('command.register', () => ({ value: undefined }))
-  await $.session.start({ source: 'startup', cwd: '/repo' })
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const band = await $.ui.mount({ ...BAND, surface })
-    if (surface === 'terminal') {
-      expect(await band.find({ text: /◔ usage/ })).toBeDefined()
-      expect(await band.find({ text: /12%/ })).toBeDefined()
-      expect(await band.find({ text: /◷ cache/ })).toBeDefined()
-      expect(await band.find({ text: /✓ clean/ })).toBeDefined()
-      expect(await band.find({ text: /✦ next/ })).toBeDefined()
-    } else {
-      // The desktop draws one card (SVG); its words ride in the alt.
-      const drawn = JSON.stringify(await band.drawn())
-      expect(drawn).toMatch(/ctx 12%.*5h 37%.*wk 19%/)
-      expect(drawn).toMatch(/cache/)
-      expect(drawn).toMatch(/git main, clean/)
-      expect(drawn).toMatch(/next/)
-      expect(await band.find({ key: 'compact' })).toBeDefined()
-    }
-    await band.unmount()
-  }
+const start = async ($: never, on: never, o: { tokens?: number; percent?: number; status?: string } = {}) => {
+  const hook = on as (name: string, fn: (...a: never[]) => unknown) => void
+  const clock = mock.clock(on, { now: 1000 })
+  hook('process.run', () => ({ value: { exitCode: 0, stdout: `# branch.head X-1\n# branch.upstream o/X-1\n# branch.ab +0 -0\n${o.status ?? ''}`, stderr: '' } }))
+  hook('session.cwd', () => ({ value: '/repo' }))
+  hook('session.start', () => ({ cwd: '/repo' }))
+  hook('session.usage', () => ({ value: { startedAt: 0, context: { percent: o.percent ?? 12, tokens: 24_000, window: 200_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 37 }], cost: { usd: 1.94 } } }))
+  hook('command.register', () => ({ value: undefined }))
+  hook('ui.toast', () => ({ value: undefined }))
+  hook('turn.complete', (_: never, e: never) => ({ text: (e as { answer: string }).answer }))
+  hook('prompt.suggest', () => ({ isShown: true }))
+  await ($ as { session: { start: (e: unknown) => Promise<unknown> } }).session.start({ source: 'startup', cwd: '/repo' })
+  return clock
+}
+const at = (bodyColumns: number) => ({ ...BAND, props: { ...BAND.props, bodyColumns }, surface: 'terminal' as const })
+
+test('a small screen with nothing to say has no row; what the status line shows is never repeated', async ($, on) => {
+  await start($ as never, on as never)
+  const small = await $.ui.mount(at(80))
+  expect(await small.find({ type: 'Button' })).toBeUndefined()
+  await small.unmount()
+})
+
+test('commit is offered on a wide screen when files changed', async ($, on) => {
+  await start($ as never, on as never, { status: '? a.txt\n' })
+  const wide = await $.ui.mount(at(140))
+  expect(await wide.find({ key: 'ship' })).toBeDefined()
+  expect(await wide.find({ text: /37%|\$1\.94|X-1/ })).toBeUndefined()
+  await wide.unmount()
+})
+
+test('a full context and a cache about to go cold are said, on any width', async ($, on) => {
+  const clock = await start($ as never, on as never, { percent: 91 })
+  const full = await $.ui.mount(at(80))
+  expect(await full.find({ text: /compacts soon \(91%\)/ })).toBeDefined()
+  expect(await full.find({ key: 'compact' })).toBeDefined()
+  await full.unmount()
+  await $.turn.complete({ reason: 'answer', answer: 'ok', durationMs: 5, isAborted: false, turnId: 't1' } as never)
+  await clock.advance(55 * 60_000)
+  const hot = await $.ui.mount(at(80))
+  expect(await hot.find({ text: /cache [45]:\d\d/ })).toBeDefined()
+  await hot.unmount()
+  await clock.advance(10 * 60_000)
+  const cold = await $.ui.mount(at(80))
+  expect(await cold.find({ text: /cache cold/ })).toBeDefined()
 })
 
 test('the /limits pane draws cards on the desktop and rows on the terminal', async ($, on) => {
@@ -70,22 +81,6 @@ test('the /limits pane draws cards on the desktop and rows on the terminal', asy
   expect(drawn).toMatch(/Context: 24\.0k of 200\.0k/)
 })
 
-test('the band shows the last turn from turn-meter on both surfaces', async ($, on) => {
-  on('process.run', () => ({ value: { exitCode: 0, stdout: '# branch.head main\n', stderr: '' } }))
-  mock.clock(on, { now: 1000 })
-  on('session.cwd', () => ({ value: '/repo' }))
-  on('session.start', () => ({ cwd: '/repo' }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { percent: 12, tokens: 1, window: 200_000 }, rateLimits: [] } }))
-  on('state.get', ($, e, next) => (e.plugin === 'turn-meter' ? { value: { value: '12s · 3 tools · ≈$0.05', version: 1 } } : next(e)))
-  on('command.register', () => ({ value: undefined }))
-  await $.session.start({ source: 'startup', cwd: '/repo' })
-  for (const surface of ['terminal', 'desktop'] as const) {
-    const band = await $.ui.mount({ ...BAND, surface })
-    expect(await band.find({ text: /12s · 3 tools/ })).toBeDefined()
-    await band.unmount()
-  }
-})
-
 test('git status reads branch, upstream, ahead/behind and files by kind', () => {
   const g = parseGit(
     [
@@ -101,14 +96,4 @@ test('git status reads branch, upstream, ahead/behind and files by kind', () => 
   )
   expect(g).toEqual({ branch: 'main', ahead: 2, behind: 1, hasUpstream: true, staged: 2, unstaged: 2, untracked: 1, conflicts: 1 })
   expect(parseGit('# branch.head feature\n')?.hasUpstream).toBe(false)
-})
-
-
-test('the branch names its RB issue; gh reports the open PR and its review', () => {
-  expect(issueOf('feature/rb-12-login')).toBe('RB-12')
-  expect(issueOf('main')).toBe('')
-  expect(parsePr('{"number":88,"state":"OPEN","reviewDecision":"CHANGES_REQUESTED"}')).toEqual({ number: 88, review: 'changes requested' })
-  expect(parsePr('{"number":88,"state":"OPEN","reviewDecision":""}')).toEqual({ number: 88, review: 'open' })
-  expect(parsePr('{"number":7,"state":"MERGED"}')).toBeNull()
-  expect(parsePr('not json')).toBeNull()
 })

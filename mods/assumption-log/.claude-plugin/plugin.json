@@ -1,6 +1,6 @@
 {
   "name": "assumption-log",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Claude logs each assumption it makes mid-task; a side pane lists them so you can mark them right or wrong, or ask for a change.",
   "types": "./types/index.d.ts",
   "author": {

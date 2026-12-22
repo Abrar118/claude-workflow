@@ -9,8 +9,6 @@ export type Git = {
   untracked: number
   conflicts: number
 } | null
-/** The branch's open pull request and its review decision. */
-export type Pr = { number: number; review: string } | null
 
 declare module 'claude-code' {
   interface PluginState {
@@ -21,7 +19,8 @@ declare module 'claude-code' {
       git: Git
       /** Tokens at which the session auto-compacts; null when the engine gives none. */
       compactAt: number | null
-      pr: Pr
+      /** How long the prompt cache lives after a request, in ms. */
+      ttl: Ms
     }
   }
 }

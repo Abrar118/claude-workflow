@@ -1,8 +1,10 @@
 # claude-workflow
 
-My Claude Code setup: 12 mods I built, a skill I wrote, my global `CLAUDE.md`, my status line, and the third-party plugins I use. Copy all of it with one script, or install only the parts you want.
+My Claude Code setup: 12 mods I built, the skills I wrote, my global `CLAUDE.md`, my status line, and the third-party plugins I use. Copy all of it with one script, or install only the parts you want.
 
-![Overview: chat on the left, activity pane on the right, usage band above the prompt](docs/screenshots/overview.png)
+![Overview: chat on the left, activity pane on the right, one-row band above the prompt](docs/screenshots/overview.png)
+
+*The screenshots show an earlier layout: the band is now one row at most, and the side pane starts at Session, then Tasks.*
 
 ## Quick start (everything)
 
@@ -28,9 +30,10 @@ Run `./install.sh` from Git Bash. It installs everything the same way, and copie
 
 The mods work with both of Claude Code's shells on Windows, Bash (Git Bash) and PowerShell:
 - safety-guard also catches PowerShell and `cmd` deletes (`Remove-Item -Recurse`, `rd /s`), PowerShell writes to `.env` (`Set-Content`, `Out-File`) and `C:\` paths.
-- push-preflight, format-on-edit and venv-auto start `npm`, `dart`, `gradlew` and the venv's `Activate.ps1` the Windows way.
+- push-preflight and format-on-edit start `npm`, `dart` and `gradlew` the Windows way, and push-preflight follows `Set-Location` and Git Bash's `/c/...` folders.
+- pipelines and done-check also watch commands run in PowerShell.
 - agent-panel shows background jobs' output and the file tree for `C:\` paths.
-- debug-on-paste recognises pasted PowerShell errors.
+- Deletes inside Claude's scratchpad still ask on Windows, because it lies in your profile folder. On macOS and Linux they don't.
 
 ## Install one mod
 
@@ -52,18 +55,18 @@ Mods are Claude Code plugins that change the interface or hook into what Claude 
 
 | Mod | What it does |
 |---|---|
-| **agent-panel** | Side pane (`/subagents`) with tasks, background jobs, agents (model, effort, context use), assumptions and a live file tree. Adds a progress bar above the prompt and `progress`/`step` tools Claude uses to report its plan. |
-| **assumption-log** | Claude logs each assumption it makes with an `assume` tool. The Assumptions pane (`/assumptions`) lets you mark each one right or wrong, or ask for a change. |
-| **progress-guard** | Keeps agent-panel's task list honest: reminds Claude after every 3 tool calls without a progress update, and shows a toast when a turn ends with the list still open. Needs agent-panel. |
-| **prompt-deck** | Band above the prompt: context, 5h and weekly usage, session cost, prompt-cache countdown with a compact warning, git health and a suggested next prompt. `/limits` opens a pane. |
-| **prompt-queue** | `/add-queue` saves a prompt idea while Claude works. `/queue` opens a pane to send, modify or discard them. |
-| **turn-meter** | Time, tool calls and cost for each turn, shown in the prompt-deck band, plus a toast when a turn costs far more than usual. |
+| **agent-panel** | Side pane (`/subagents`) with tasks, a Session section drawn as bars (git, pipeline, prompt cache), background jobs, agents (model, effort, context use) and a live file tree. Adds a progress bar above the prompt and `progress`/`step` tools Claude uses to report its plan. |
+| **assumption-log** | Claude logs assumptions that would be costly if wrong with an `assume` tool. The Assumptions pane (`/assumptions`) lets you mark each one right or wrong, or ask for a change. |
+| **progress-guard** | Keeps agent-panel's task list honest: reminds Claude after 5 tool calls with no list, then after every 10 without an update, and shows a toast when a turn ends with the list still open. Needs agent-panel. |
+| **prompt-deck** | At most one row above the prompt: a suggested next prompt, Commit & push, Compact, and a warning when the prompt cache or the context is about to run out. Nothing to say, no row. `/limits` opens a pane. |
+| **prompt-queue** | `/aq` (or `/add-queue`) saves a prompt while Claude works; start it with `! ` to put it first. `/queue` opens a pane to send, reorder, edit or discard them, or send them one after another. Each project has its own queue, shared by its open sessions. |
+| **pipelines** | A Pipelines tab (`/pipelines`): the branch's GitLab or GitHub pipeline by job, its MR or PR, your other open ones, a button that hands a failed job to Claude, and a toast when a run ends. Needs `glab` or `gh`, signed in. |
+| **turn-meter** | Time, tool calls and cost for each turn, shown in agent-panel, plus a toast when a turn costs far more than usual. |
 | **limit-guard** | Warns as the 5-hour limit fills up, and asks before starting subagents when it is nearly used up. |
-| **safety-guard** | Asks before force pushes, pushes to main, merges into main (`git merge` while on main, `gh pr merge`, the GitHub merge-PR tool), `rm -rf`, hard resets, `DROP`/`TRUNCATE`, `flyway clean` and `.env` edits or shell writes. Block is the default answer. |
-| **push-preflight** | Before `git push`, runs the repo's `format:check`, `lint` and `typecheck` scripts, and blocks the push if one fails. |
+| **safety-guard** | Asks before force pushes, pushes to main or development, merges into main, PR and MR merges (`gh`, `glab`, the GitHub tool), git commands that skip hooks, `rm -rf` outside Claude's scratchpad, hard resets, `DROP`/`TRUNCATE`, `migration:fresh`, Docker volume deletes, `flyway clean` and `.env` edits or shell writes. Block is the default answer. |
+| **push-preflight** | Before `git push`, runs the repo's `format:check`, `lint` and `typecheck` scripts, and blocks the push if one fails. ESLint runs only on the branch's changed files, and never with `--fix`. |
 | **format-on-edit** | After each edit, runs the project's own formatter (Prettier, `dart format` or Spotless), only where the project already uses one. |
-| **venv-auto** | Activates the nearest `.venv` for `python`, `pip`, `pytest` and `jupyter` commands, in Bash and PowerShell. |
-| **debug-on-paste** | When a pasted message looks like an error or stack trace, tells Claude to debug step by step. |
+| **done-check** | In NestJS repos, holds Claude back once from saying "done" or opening an MR until the affected e2e specs ran, a live endpoint was called and Swagger was checked after the last source edit. |
 
 <p>
   <img src="docs/screenshots/agent-panel.png" width="32%" alt="agent-panel with three agents running">
@@ -71,25 +74,35 @@ Mods are Claude Code plugins that change the interface or hook into what Claude 
   <img src="docs/screenshots/agents-running.png" width="32%" alt="Full view with agents running">
 </p>
 
-![prompt-deck band](docs/screenshots/prompt-deck.png)
-
 **About the theme:** the panes use colors from my Kitty terminal theme (background `#1d1d20`), set in each mod's `hooks/register.tsx`. Change them there to match your terminal.
 
-**turn-meter and prompt-deck** work together: prompt-deck shows what turn-meter measures. Install both.
+**The mods share what they know:** agent-panel's Session section shows what turn-meter, prompt-deck and pipelines measure. Each works alone; a row is left out when its mod isn't installed.
 
-## My skill
+**No longer here:** venv-auto and debug-on-paste, which I stopped using. They are still in the git history.
 
-**verify-outside-feedback**: when you paste a review, critique or list of suggestions, Claude splits it into claims and marks each one Confirmed, Refuted or Unclear, with evidence such as `file:line`, test output or a quoted source. Then it asks before changing anything.
+## My skills
+
+**verify-outside-feedback**: when you paste a review, critique or list of suggestions, Claude splits it into points, checks each one, and sorts them into Fix, Skip, Ask or Your call, with evidence such as `file:line`, test output or a quoted source. Then it asks before changing anything.
 
 ```
 /plugin install verify-outside-feedback --marketplace Abrar118/claude-workflow
+```
+
+**workflow-skills** bundles four more:
+- **create-gitlab-mr** opens or updates a GitLab MR with `glab`: repo template, test evidence, uploaded screenshots, read back afterwards.
+- **create-gh-pr** does the same for GitHub with `gh`.
+- **repo-code-review** reviews the branch against the repo's own conventions with two reviewers and a fact-checker.
+- **changelog** writes user-facing release notes between two git refs.
+
+```
+/plugin install workflow-skills --marketplace Abrar118/claude-workflow
 ```
 
 ## Status line
 
 ![Status line](docs/screenshots/statusline.png)
 
-[`statusline/statusline-command.sh`](statusline/statusline-command.sh) shows the model and effort, repo or folder, git branch, a context bar, 5h usage with reset time, weekly usage and the open PR. It needs `jq`; the PR badge needs `gh`.
+[`statusline/statusline-command.sh`](statusline/statusline-command.sh) shows the model and effort, repo or folder, git branch, a context bar, 5h usage with reset time and weekly usage. It needs `jq`. The open PR or MR moved to the Pipelines tab, so the line no longer makes a network call.
 
 ```sh
 cp statusline/statusline-command.sh ~/.claude/
@@ -99,7 +112,7 @@ cp statusline/statusline-command.sh ~/.claude/
 "statusLine": { "type": "command", "command": "sh ~/.claude/statusline-command.sh" }
 ```
 
-On Windows, [`statusline/statusline.ps1`](statusline/statusline.ps1) draws the same line in the same colors, set as 24-bit colors so it looks the same in Windows Terminal. It needs nothing else installed, and leaves out the PR badge. Copy it to `~/.claude/` (`%USERPROFILE%\.claude\`), then:
+On Windows, [`statusline/statusline.ps1`](statusline/statusline.ps1) draws the same line in the same colors, set as 24-bit colors so it looks the same in Windows Terminal. It needs nothing else installed. Copy it to `~/.claude/` (`%USERPROFILE%\.claude\`), then:
 
 ```json
 "statusLine": { "type": "command", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/<you>/.claude/statusline.ps1" }
@@ -152,7 +165,7 @@ See [WORKFLOW.md](WORKFLOW.md).
 ```
 .claude-plugin/marketplace.json   makes this repo installable with /plugin
 mods/<name>/                      one folder per mod (manifest, hooks, tests)
-plugins/verify-outside-feedback/  my skill, packaged as a plugin
+plugins/<name>/                   my skills, packaged as plugins
 statusline/                       status line scripts (sh, and PowerShell for Windows)
 CLAUDE.md                         my global instructions
 settings.example.json             the relevant parts of my settings.json
