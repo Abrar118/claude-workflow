@@ -107,6 +107,29 @@ On Windows, [`statusline/statusline.ps1`](statusline/statusline.ps1) draws the s
 
 `powershell` (Windows PowerShell 5.1) ran this about twice as fast as a Microsoft Store `pwsh` (0.4 s against 0.9 s), which matters because the line redraws often.
 
+## Pi agent
+
+The status line and the agent panel also exist for the [Pi coding agent](https://pi.dev), in `pi/`:
+
+```bash
+pi install git:github.com/Abrar118/claude-workflow   # or, from a clone: pi install /path/to/claude-workflow
+```
+
+![Pi with the agent panel above the prompt and the status line below it](docs/screenshots/pi-agent-panel.png)
+
+| | What you get | Switch |
+| --- | --- | --- |
+| **statusline** | Model and thinking level, repo and branch, context bar. The 5-hour and weekly use show only when the provider reports them in its response headers. | `/statusline` |
+| **agent-panel** | Tasks, session (git, prompt cache, last turn, cost), running tools, subagents, tests and builds, changed files. While it is closed, one row above the editor shows the current task. | `/panel` or `Alt+A` |
+
+- The panel sits above the prompt and takes at most a third of the screen, in one to three columns by width, because Pi has no side pane. The chat moves up for it; nothing is covered.
+- Both use the same colors as the Claude Code mods, whatever Pi theme is on.
+- The model fills Tasks through a `progress` tool; the list comes back when you resume or fork a session.
+- Pi has no subagents of its own. The Agents section shows those run by Pi's example `subagent` extension, or any tool with the same result shape.
+- On macOS, `Alt+A` needs Option set to act as Meta in your terminal; `/panel` always works.
+
+Needs Node 22.19 or newer. Run the tests with `npm install && npm test`.
+
 ## CLAUDE.md
 
 [`CLAUDE.md`](CLAUDE.md) is my global instructions file (`~/.claude/CLAUDE.md`): short answers, no over-engineering, simplest code that works, read before claiming, and run outside feedback through the skill above.
@@ -157,6 +180,7 @@ statusline/                       status line scripts (sh, and PowerShell for Wi
 CLAUDE.md                         my global instructions
 settings.example.json             the relevant parts of my settings.json
 install.sh                        installs everything
+pi/                               the Pi agent versions of the status line and agent panel
 docs/                             screenshots, the PDF setup guide and its HTML source
 ```
 
