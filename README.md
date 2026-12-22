@@ -4,7 +4,7 @@ My Claude Code setup: 12 mods I built, the skills I wrote, my global `CLAUDE.md`
 
 ![Overview: chat on the left, activity pane on the right, one-row band above the prompt](docs/screenshots/overview.png)
 
-*The screenshots show an earlier layout: the band is now one row at most, and the side pane starts at Tasks.*
+*The screenshots show an earlier layout: the band is now one row at most, and the side pane starts at Session, then Tasks.*
 
 ## Quick start (everything)
 

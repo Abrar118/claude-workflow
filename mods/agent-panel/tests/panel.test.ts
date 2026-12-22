@@ -298,13 +298,18 @@ test('the session section gathers git, pipeline, cache and the last turn', async
     const pane = await $.ui.mount({ ...PANE, surface })
     expect(await pane.find({ text: /12s · 3 tools/ })).toBeDefined()
     expect(await pane.find({ key: 'fact-git' })).toBeDefined()
-    if (surface === 'terminal') expect(await pane.find({ text: /git +━+ ~2 ↑1/ })).toBeDefined()
+    if (surface === 'terminal') {
+      expect(await pane.find({ text: /git +━+ ~2 ↑1/ })).toBeDefined()
+      const drawn = JSON.stringify(await pane.drawn())
+      expect(drawn.indexOf('SESSION')).toBeGreaterThan(-1)
+      expect(drawn.indexOf('SESSION')).toBeLessThan(drawn.indexOf('TASKS'))
+    }
     expect(await pane.find({ text: /\[debug\]/ })).toBeUndefined()
     await pane.unmount()
   }
 })
 
-test('the terminal pane starts at Tasks: no title line and no failed calls above it', async ($, on) => {
+test('the terminal pane has no title line and no failed calls above Tasks', async ($, on) => {
   mock.clock(on, { now: 1000 })
   on('tool.call', ($, e, next) => ((e as { tool: string }).tool === 'Bash' ? ({ deny: 'Exit code 1' } as never) : next(e)))
   await $.tool.call({ tool: 'mcp__agent-panel__progress', title: 'Ship it', total: 2, done: 0 } as never)

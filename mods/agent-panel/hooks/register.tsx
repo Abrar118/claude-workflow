@@ -1340,9 +1340,11 @@ export const register: Register = on => {
     // Terminal: the same sections as text, each under a header that folds it.
     const rule = (k: string) => <Text key={`rule-${k}`} color={T.line}>{'─'.repeat(Math.max(8, e.props.bodyColumns - 1))}</Text>
     // The first header sits flush under the pane's top edge: no gap, no rule above it.
+    const hasSession = facts.length > 0 || !!usage?.cost
+    const first = hasSession ? 'session' : 'tasks'
     const head = (k: string, title: string, sub: string, color: string) => (
-      <Box key={`head-${k}`} flexDirection="column" marginTop={k === 'tasks' ? 0 : 1}>
-        {k !== 'tasks' && rule(k)}
+      <Box key={`head-${k}`} flexDirection="column" marginTop={k === first ? 0 : 1}>
+        {k !== first && rule(k)}
         <Button key={`fold-${k}`} plain onPress={() => flip(k)}>
           <Text color={color} bold>
             {isOpen(k) ? '▾' : '▸'} ● {title}
@@ -1488,6 +1490,25 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" width={e.props.bodyColumns} paddingRight={1} minHeight={e.props.scroll.bodyRows} backgroundColor={PANE_BG}>
+        {hasSession && head('session', 'SESSION', usage?.cost ? `$${usage.cost.usd.toFixed(2)}` : '', T.ok)}
+        {facts.length > 0 && isOpen('session') && (
+          <Box flexDirection="column">
+            {facts.map(x => (
+              <Box key={`fact-${x.key}`} paddingLeft={2}>
+                <Text wrap="truncate-end">
+                  <Text color={T.muted}>{x.label.padEnd(6)}</Text>
+                  {cells(x.parts.map(p => p.n), barW).map((n, i) => (
+                    <Text key={`part-${i}`} color={T[x.parts[i]!.tone]}>{(x.parts[i]!.tone === 'line' ? '─' : '━').repeat(n)}</Text>
+                  ))}
+                  {x.words.map((w, i) => (
+                    <Text key={`word-${i}`} color={T[w.tone]}>{i || x.parts.length ? ' ' : ''}{w.text}</Text>
+                  ))}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+        )}
+
         {head('tasks', 'TASKS', tasksSub, T.clay)}
         {isOpen('tasks') && (
           <Box flexDirection="column">
@@ -1531,25 +1552,6 @@ export const register: Register = on => {
             )}
             {planned.map(p => li(`plan-${p.n}`, '◷', `${p.n}. ${p.title}${p.agent ? ` · ${p.agent}` : ''}`, 2, T.muted))}
             {canClearTasks && action('clear-tasks', 'Clear finished', clearTasks)}
-          </Box>
-        )}
-
-        {(facts.length > 0 || usage?.cost) && head('session', 'SESSION', usage?.cost ? `$${usage.cost.usd.toFixed(2)}` : '', T.ok)}
-        {facts.length > 0 && isOpen('session') && (
-          <Box flexDirection="column">
-            {facts.map(x => (
-              <Box key={`fact-${x.key}`} paddingLeft={2}>
-                <Text wrap="truncate-end">
-                  <Text color={T.muted}>{x.label.padEnd(6)}</Text>
-                  {cells(x.parts.map(p => p.n), barW).map((n, i) => (
-                    <Text key={`part-${i}`} color={T[x.parts[i]!.tone]}>{(x.parts[i]!.tone === 'line' ? '─' : '━').repeat(n)}</Text>
-                  ))}
-                  {x.words.map((w, i) => (
-                    <Text key={`word-${i}`} color={T[w.tone]}>{i || x.parts.length ? ' ' : ''}{w.text}</Text>
-                  ))}
-                </Text>
-              </Box>
-            ))}
           </Box>
         )}
 
