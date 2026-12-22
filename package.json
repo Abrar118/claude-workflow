@@ -1,0 +1,21 @@
+{
+  "name": "claude-workflow-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pi versions of the claude-workflow status line and agent panel.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./pi/extensions/statusline.ts", "./pi/extensions/agent-panel.ts"]
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test pi/tests/*.test.ts"
+  },
+  "engines": { "node": ">=22.19.0" },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}
