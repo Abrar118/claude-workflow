@@ -1,4 +1,6 @@
 #!/bin/sh
+# A comma-decimal locale would make printf refuse 57.4.
+export LC_ALL=C
 input=$(cat)
 eval "$(echo "$input" | jq -r '@sh "dir=\(.workspace.current_dir // .cwd) model=\(.model.display_name // "") effort=\(.effort.level // "") repo=\(.workspace.repo.name // "") used=\(.context_window.used_percentage // "") h5=\(.rate_limits.five_hour.used_percentage // "") h5r=\(.rate_limits.five_hour.resets_at // "") d7=\(.rate_limits.seven_day.used_percentage // "")"')"
 
