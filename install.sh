@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs this whole setup: my mods and skill, the third-party plugins I use,
+# Installs this whole setup: my mods and skills, the third-party plugins I use,
 # the status line and (if you have none yet) my CLAUDE.md.
 # Run from a clone of this repo:  ./install.sh
 set -e
@@ -10,12 +10,15 @@ command -v claude >/dev/null || { echo "Claude Code CLI not found: https://claud
 
 echo "== Marketplaces"
 claude plugin marketplace add Abrar118/claude-workflow || true
+# An earlier install keeps its old copy of the list until it is updated.
+claude plugin marketplace update claude-workflow || true
 claude plugin marketplace add anthropics/claude-plugins-official || true
 claude plugin marketplace add nextlevelbuilder/ui-ux-pro-max-skill || true
 
-echo "== My mods and skill"
-for p in agent-panel assumption-log progress-guard prompt-deck prompt-queue turn-meter limit-guard \
-         safety-guard push-preflight format-on-edit venv-auto debug-on-paste verify-outside-feedback; do
+echo "== My mods and skills"
+for p in agent-panel assumption-log progress-guard prompt-deck prompt-queue pipelines turn-meter \
+         limit-guard safety-guard push-preflight format-on-edit done-check \
+         verify-outside-feedback workflow-skills; do
   claude plugin install "$p@claude-workflow" -s user || echo "  ! $p failed"
 done
 
@@ -50,7 +53,7 @@ if [ "$SL" = statusline.ps1 ]; then
   echo "  add this to ~/.claude/settings.json:"
   echo "  \"statusLine\": { \"type\": \"command\", \"command\": \"powershell -NoProfile -ExecutionPolicy Bypass -File $(cygpath -m "$CLAUDE_DIR/$SL" 2>/dev/null || echo "$CLAUDE_DIR/$SL")\" }"
 else
-  echo "  add the statusLine block from settings.example.json to ~/.claude/settings.json (needs jq; gh for the PR badge)"
+  echo "  add the statusLine block from settings.example.json to ~/.claude/settings.json (needs jq)"
 fi
 
 echo "== CLAUDE.md"
@@ -60,5 +63,11 @@ if [ -f "$CLAUDE_DIR/CLAUDE.md" ]; then
 else
   cp CLAUDE.md "$CLAUDE_DIR/CLAUDE.md"
 fi
+
+for p in venv-auto debug-on-paste; do
+  if claude plugin list 2>/dev/null | grep -q "$p@claude-workflow"; then
+    echo "  $p is no longer part of this repo; remove it with: claude plugin uninstall $p@claude-workflow"
+  fi
+done
 
 echo "Done. Restart Claude Code."

@@ -20,6 +20,14 @@ const RISKY: [RegExp, string][] = [
   [/\bgit\b[^;&|\n]*?\spush\b[^;&|\n]*\s\+?(\S+:)?(refs\/heads\/)?(main|master)(?![\w./-])/, 'push to main'],
   // Merging a PR lands it on its base branch, usually main: always ask.
   [/\bgh\b[^;&|\n]*?\spr\s+merge\b|\bgh\b[^;&|\n]*?\sapi\b[^;&|\n]*\/(pulls\/\d+\/merge|merges)\b/, 'PR merge'],
+  // GitLab: `glab mr merge` (alias `accept`), or the API's merge endpoint.
+  [/\bglab\b[^;&|\n]*?\smr\s+(merge|accept)\b|\bglab\b[^;&|\n]*?\sapi\b[^;&|\n]*\/merge_requests\/[^\s/]+\/merge(?![\w-])/, 'MR merge'],
+  // The shared branch: work reaches it through a merge request.
+  [/\bgit\b[^;&|\n]*?\spush\b[^;&|\n]*\s\+?(\S+:)?(refs\/heads\/)?(development|develop)(?![\w./-])/, 'push to development'],
+  [/\bgit\b[^;&|\n]*?\s(commit|push|merge|rebase|am)\b[^;&|\n]*\s--no-verify\b|\bgit\b[^;&|\n]*?\scommit\s(?:[^;&|\n]*\s)?-[aqsv]*n[aqsv]*(?![\w-])|\bHUSKY\s*=\s*["']?0(?!\d)/i, 'git command that skips its hooks'],
+  // Wipes a database; the test, CI and eval ones are made to be wiped.
+  [/(?<!\.env\.(test|eval)\.local[^;&|\n]*)\b(yarn|npm|npx|pnpm|bun|mikro-orm)\b[^;&|\n]*\bmigration:fresh(?!:(test|ci)\b)/, 'database wipe'],
+  [/\bdocker[- ]compose\b[^;&|\n]*\sdown\b[^;&|\n]*\s(-v|--volumes)\b|\bdocker\s+volume\s+(rm|remove|prune)\b|\bdocker\s+system\s+prune\b[^;&|\n]*--volumes\b/, 'docker volume delete'],
   // Switching to main and merging in one command.
   [/\bgit\b[^;&|\n]*?\s(checkout|switch)\s+(main|master)(?![\w./-])[^\n]*\bgit\b[^;&|\n]*?\smerge(?![\w-])/, 'merge into main'],
 ]
@@ -56,8 +64,32 @@ export const writesEnvFile = (command: string) => {
   )
 }
 export const isMerge = (command: string) => either(MERGE, command)
-export const risk = (command: string) =>
-  RISKY.find(([r]) => either(r, command))?.[1] ?? (writesEnvFile(command) ? '.env write' : undefined)
+// A session's scratch folder: `/tmp/claude-<uid>/<…>/<id>/scratchpad/`, which macOS spells `/private/tmp`. On Windows
+// it lies in the person's own profile folder, so a delete there still asks.
+const SCRATCH = /^(?:\/private)?\/tmp\/claude-\d+\/[\w.-]+\/[\w-]+\/scratchpad(\/|$)/
+const CD_SCRATCH = /^\s*cd\s+["']?((?:\/private)?\/tmp\/claude-\d+\/[\w.-]+\/[\w-]+\/scratchpad[^\s"';&|]*)["']?\s*&&/
+/** Whether every recursive delete in the command stays inside a scratch folder. Anything it can't read plainly is not. */
+export const isScratchDelete = (command: string): boolean => {
+  const c = flat(joined(command))
+  if (/\.\.|[$`(){}]/.test(c)) return false
+  const inScratch = CD_SCRATCH.test(c) && (c.match(/(?<![\w.-])(cd|pushd|popd)(?![\w.-])/g) ?? []).length === 1
+  const deletes = c.split(/[;&|\n]+/).filter(s => RISKY.some(([r, name]) => name === 'recursive delete' && r.test(s)))
+  return (
+    deletes.length > 0 &&
+    deletes.every(s => {
+      const m = /^\s*rm\s+(.+)$/.exec(s)
+      const targets = (m?.[1] ?? '').trim().split(/\s+/).filter(t => !t.startsWith('-') && !/^\d?>/.test(t)).map(unquote)
+      return targets.length > 0 && targets.every(t => (SCRATCH.test(t) ? !/scratchpad\/?$/.test(t) : inScratch && /^[\w.*-]/.test(t) && !/^[.*]+\/?$/.test(t)))
+    })
+  )
+}
+export const risk = (command: string) => {
+  const isScratch = isScratchDelete(command)
+  return (
+    RISKY.find(([r, name]) => !(isScratch && name === 'recursive delete') && either(r, command))?.[1] ??
+    (writesEnvFile(command) ? '.env write' : undefined)
+  )
+}
 export const isProdCompose = (command: string) => PROD_COMPOSE.test(joined(command))
 export const isBarePush = (command: string) => either(BARE_PUSH, command)
 
@@ -94,6 +126,7 @@ async function contextRisk($: EngineInterface, command: string): Promise<string 
     const branch = await branchIn($, dir)
     if (branch === null) return 'push (could not tell which branch it pushes)'
     if (/^(main|master)$/.test(branch)) return 'push to main'
+    if (/^(development|develop)$/.test(branch)) return 'push to development'
   }
   if (isMerge(command)) {
     const branch = await branchIn($, dir)

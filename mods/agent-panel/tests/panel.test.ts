@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { flowTodos, outText, promptLine, parseChanged, readCheck, readTodos, settleJobs, syncJobs } from '../hooks/register'
+import { cells, flowTodos, outText, promptLine, parseChanged, readCheck, readTodos, sessionFacts, settleJobs, syncJobs } from '../hooks/register'
 import { buildTree } from '../hooks/tree'
 
 const SCROLL = { offset: 0, bodyRows: 20 }
@@ -21,7 +21,7 @@ const SURFACES = ['terminal', 'desktop'] as const
 const shows = async (ui: { find: (q: { text: RegExp }) => Promise<unknown>; drawn: () => Promise<unknown> }, surface: string, re: RegExp) =>
   (surface === 'terminal' ? (await ui.find({ text: re })) !== undefined : re.test(JSON.stringify(await ui.drawn())))
 
-test('a subagent shows in the band while it runs, then as done in the panel', async ($, on) => {
+test('no band above the prompt; a subagent shows as done in the panel', async ($, on) => {
   const clock = mock.clock(on, { now: 1000 })
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'a1' }))
@@ -30,7 +30,7 @@ test('a subagent shows in the band while it runs, then as done in the panel', as
   await $.agent.spawn({ prompt: 'look', description: 'Review the diff', subagentType: 'Explore' })
   for (const surface of SURFACES) {
     const band = await $.ui.mount({ ...BAND, surface })
-    expect(await band.find({ text: /1 running: Review the diff/ })).toBeDefined()
+    expect(await band.find({ text: /1 running: Review the diff/ })).toBeUndefined()
     await band.unmount()
   }
 
@@ -49,7 +49,8 @@ test('a subagent shows in the band while it runs, then as done in the panel', as
   await cleared.unmount()
   for (const surface of SURFACES) {
     const pane = await $.ui.mount({ ...PANE, surface })
-    expect(await shows(pane, surface, /no agents this session/i)).toBe(true)
+    // The terminal drops an empty section; the desktop keeps its card.
+    expect(await shows(pane, surface, surface === 'terminal' ? /AGENTS/ : /no agents this session/i)).toBe(surface === 'desktop')
   }
 })
 
@@ -70,9 +71,8 @@ test('progress draws the bar and the plan; a subagent reports its steps', async 
 
   for (const surface of SURFACES) {
     const band = await $.ui.mount({ ...BAND, surface })
-    expect(await band.find({ text: /Tasks 1\/2/ })).toBeDefined()
-    expect(await band.find({ text: '50%' })).toBeDefined()
-    expect(await band.find({ key: 'panel', text: '×2' })).toBeDefined()
+    expect(await band.find({ text: /Tasks 1\/2/ })).toBeUndefined()
+    expect(await band.find({ text: '50%' })).toBeUndefined()
     await band.unmount()
 
     const pane = await $.ui.mount({ ...PANE, surface })
@@ -81,10 +81,6 @@ test('progress draws the bar and the plan; a subagent reports its steps', async 
     expect(await shows(pane, surface, surface === 'terminal' ? /1\. Run R01-R05/ : /Planned task 1/)).toBe(false)
     await pane.unmount()
   }
-
-  const band = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await band.press({ key: 'dismiss' })
-  expect(await band.find({ text: /Tasks/ })).toBeUndefined()
 })
 
 test('the main conversation shows: its steps, its task list and its background jobs', async ($, on) => {
@@ -278,4 +274,44 @@ test('with no task list, the task is what the person asked, running then done', 
   const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await pane.find({ text: /last done in 0:05/ })).toBeDefined()
   expect(promptLine('<task-notification>x</task-notification>')).toBe('Handling a background task result')
+})
+
+test('Vitest counts tests, not files, and flags before the script are seen', () => {
+  expect(readCheck('yarn test', ' Test Files  12 passed (12)\n      Tests  348 passed (348)\n', false)).toMatchObject({ isOk: true, summary: '348 passed' })
+  expect(readCheck('yarn test', ' FAIL  test/a.ts > x\n Test Files  1 failed | 11 passed (12)\n      Tests  2 failed | 346 passed (348)\n', true)).toEqual({ isOk: false, summary: '346 passed, 2 failed', firstFailure: 'test/a.ts' })
+})
+
+test('the session section gathers git, pipeline, cache and the last turn', async ($, on) => {
+  const git = { ahead: 1, behind: 0, hasUpstream: true, staged: 0, unstaged: 2, untracked: 0, conflicts: 0 }
+  const facts = sessionFacts({ turn: '12s · 3 tools', lastTurnAt: 1000, ttl: 3_600_000, now: 1_801_000, git, ci: { ref: '!240', text: 'x', tone: 'bad', jobs: { ok: 5, bad: 1, busy: 0, wait: 0 } } })
+  expect(facts.map(f => `${f.label}: ${f.words.map(w => w.text).join(' ')}`)).toEqual(['git: ~2 ↑1', 'ci: ✘1 ✔5/6 !240', 'cache: 30m', 'turn: 12s · 3 tools'])
+  expect(cells([5, 1, 0, 0], 20)).toEqual([17, 3, 0, 0])
+  expect(cells([200, 1], 10)).toEqual([9, 1])
+  expect(cells([0, 0], 10)).toEqual([0, 0])
+  expect(sessionFacts({ lastTurnAt: 0, ttl: 0, now: 5, git: null, ci: null })).toEqual([])
+  // What an older pipelines mod left has no job counts: one solid bar.
+  expect(sessionFacts({ lastTurnAt: 0, ttl: 0, now: 5, git: null, ci: { ref: '!1', text: 'pipeline passed', tone: 'ok' } })[0]!.parts).toEqual([{ n: 1, tone: 'ok' }])
+
+  mock.clock(on, { now: 1000 })
+  on('state.get', ($, e, next) => ((e as { plugin: string }).plugin === 'turn-meter' ? ({ value: { value: '12s · 3 tools', version: 1 } } as never) : (e as { key: string }).key === 'git' ? ({ value: { value: git, version: 1 } } as never) : next(e)))
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await pane.find({ text: /12s · 3 tools/ })).toBeDefined()
+    expect(await pane.find({ key: 'fact-git' })).toBeDefined()
+    if (surface === 'terminal') expect(await pane.find({ text: /git +━+ ~2 ↑1/ })).toBeDefined()
+    expect(await pane.find({ text: /\[debug\]/ })).toBeUndefined()
+    await pane.unmount()
+  }
+})
+
+test('the terminal pane starts at Tasks: no title line and no failed calls above it', async ($, on) => {
+  mock.clock(on, { now: 1000 })
+  on('tool.call', ($, e, next) => ((e as { tool: string }).tool === 'Bash' ? ({ deny: 'Exit code 1' } as never) : next(e)))
+  await $.tool.call({ tool: 'mcp__agent-panel__progress', title: 'Ship it', total: 2, done: 0 } as never)
+  await $.tool.call({ tool: 'Bash', command: 'false' } as never)
+  const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await pane.find({ text: /TASKS/ })).toBeDefined()
+  const drawn = JSON.stringify(await pane.drawn())
+  expect(drawn).not.toContain('failed: ')
+  expect(drawn).not.toContain('Ship it')
 })

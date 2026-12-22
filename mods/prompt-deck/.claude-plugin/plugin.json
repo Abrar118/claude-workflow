@@ -1,7 +1,7 @@
 {
   "name": "prompt-deck",
-  "version": "0.2.0",
-  "description": "Band above the prompt: usage, prompt-cache countdown with compact warning, git health, next-prompt suggestion; /limits pane.",
+  "version": "0.3.0",
+  "description": "One quiet row above the prompt: next-prompt suggestion, commit, compact, and warnings when the cache or context runs out; /limits pane.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "cacheTtlMinutes": {

@@ -1,0 +1,7 @@
+{
+  "name": "pipelines",
+  "version": "0.1.0",
+  "description": "A Pipelines tab (/pipelines): the branch's GitLab or GitHub pipeline job by job, its MR or PR, your other open ones, and a toast when a run ends.",
+  "types": "./types/index.d.ts",
+  "author": { "name": "Abrar118" }
+}

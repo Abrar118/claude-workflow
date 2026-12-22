@@ -41,6 +41,8 @@ if ($cwd -and (Test-Path -LiteralPath $cwd)) {
         if (-not $repo) { $repo = Split-Path -Leaf $top }
         $branch = git --no-optional-locks -C $cwd branch --show-current 2>$null
         if (-not $branch) { $branch = $j.worktree.branch }
+        # Detached: the short commit, as the shell version shows.
+        if (-not $branch) { $branch = git --no-optional-locks -C $cwd rev-parse --short HEAD 2>$null }
     }
 }
 if ($inRepo -and $repo) {

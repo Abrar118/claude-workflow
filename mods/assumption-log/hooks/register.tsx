@@ -13,9 +13,10 @@ const PANE = 'assumption-log'
 const ASSUME = 'mcp__assumption-log__assume'
 
 const RULE =
-  'Whenever you make an assumption the user did not state (a requirement, default, behavior, name, library, ' +
-  'scope or file location you chose for them), call the `assume` tool right away, then carry on without waiting. ' +
-  'One call per assumption, one plain sentence each. Skip obvious steps and things the user told you.'
+  'When you make an assumption that would be costly if wrong (behaviour users see, data, an API contract, security, ' +
+  'money, scope left out, something hard to undo), and the user did not state it, call the `assume` tool right away, ' +
+  'then carry on without waiting. One call per assumption, one plain sentence each. Do not log choices that are ' +
+  'conventional, easy to change later or visible in your answer anyway: names, file locations, formatting, tool choice.'
 
 // --- helpers
 
@@ -71,11 +72,11 @@ async function undoVerdict($: EngineInterface): Promise<void> {
 }
 
 async function togglePane($: EngineInterface): Promise<boolean> {
-  if ((await $.ui.panes()).some(p => p.id === PANE)) {
-    await $.ui.close({ id: PANE })
-    return false
-  }
-  await $.ui.open({ id: PANE, title: 'Assumptions' })
+  const own = (await $.ui.panes()).find(p => p.id === PANE)
+  if (own) await $.ui.close({ id: PANE })
+  // Behind another tab it is brought forward: only a pane in view is closed.
+  if (own?.isShown && own.isPlaced) return false
+  await $.ui.open({ id: PANE, title: 'Assumptions', backgroundColor: 'transparent' })
   return true
 }
 
@@ -239,9 +240,9 @@ export const register: Register = on => {
       name: 'assume',
       isDeferred: false,
       description:
-        'Log an assumption you are making that the user did not state, then carry on. The user reviews the list ' +
+        'Log an assumption the user did not state and that would be costly if wrong, then carry on. The user reviews the list ' +
         'and can mark each one right or wrong or ask for a change. Call it as you make the assumption, once per ' +
-        'assumption. Do not stop to ask and do not use it for obvious steps.',
+        'assumption. Do not stop to ask, and do not use it for conventional or easily changed choices.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -289,7 +290,7 @@ export const register: Register = on => {
     const isShown = (await $.ui.panes()).some(p => p.id === PANE)
     if (!isShown && !(await read($, hasOpened))) {
       await update($, hasOpened, () => true)
-      await $.ui.open({ id: PANE, title: 'Assumptions' })
+      await $.ui.open({ id: PANE, title: 'Assumptions', backgroundColor: 'transparent' })
     } else if (!isShown) {
       $.ui.toast(`${label(made)} assumption logged. /assumptions to review.`)
     }
@@ -384,7 +385,7 @@ export const register: Register = on => {
     const mark: Record<Status, string> = { open: '◇', right: '✓', wrong: '✗', changed: '✎' }
     const color: Record<Status, string> = { open: '#ffa348', right: '#8ff0a4', wrong: '#f66151', changed: '#99c1f1' }
     return (
-      <Box flexDirection="column" width={e.props.bodyColumns} paddingX={1} minHeight={e.props.scroll.bodyRows} backgroundColor="#1d1d20">
+      <Box flexDirection="column" width={e.props.bodyColumns} paddingX={1} minHeight={e.props.scroll.bodyRows} backgroundColor="transparent">
         <Text bold>Assumptions</Text>
         <Text dimColor>
           {list.length} made · {openCount} to review

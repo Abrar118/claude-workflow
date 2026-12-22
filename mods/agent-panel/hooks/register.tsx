@@ -41,7 +41,7 @@ const COLOR: Record<RunStatus, string> = { running: ACCENT, done: 'ansi256(10)',
 const T = { clay: ACCENT, ok: '#8ff0a4', bad: '#f66151', info: '#99c1f1', warn: '#ffa348', heather: '#dc8add', muted: '#9a9996', line: '#4f4f4f' } as const
 const MAX_TREE_ROWS = 150
 // Colors follow the Kitty theme (~/.config/kitty/current-theme.conf): its background and ANSI palette.
-const PANE_BG = '#1d1d20'
+const PANE_BG = 'transparent'
 const short = (s: string, n: number): string => (s.length > n ? s.slice(0, Math.max(1, n - 1)) + '…' : s)
 // One color per effort level (low → max), per model family, and per context load.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -162,7 +162,7 @@ export const readTodos = (input: Record<string, unknown>): Todo[] =>
 const tokensOf = (u: ModelUsage): number => u.input_tokens + u.output_tokens + u.cache_creation_input_tokens
 
 const EDITORS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
-const CHECK_CMD = /\b(pytest|vitest|jest|mocha|cargo (test|build|check)|go (test|build)|npm (run )?(test|build|lint)|pnpm (run )?(test|build)|yarn (test|build)|tsc|make( test| check)?|ruff|mypy)\b/
+const CHECK_CMD = /\b(pytest|vitest|jest|mocha|cargo (test|build|check)|go (test|build)|(npm|pnpm|yarn)( -\S+)* (run )?(test|build|lint)|tsc|make( test| check)?|ruff|mypy)\b/
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g
 
 // What a tool printed: its text, or the string fields of its record (stdout, stderr).
@@ -179,11 +179,13 @@ const firstLine = (s: string): string => (s.replace(ANSI, '').split('\n').map(l 
 // `42 passed, 1 failed` and the first failing test, read off a test or build run's output.
 export const readCheck = (command: string, out: string, isError: boolean): Pick<Check, 'isOk' | 'summary' | 'firstFailure'> => {
   const text = out.replace(ANSI, '')
-  const n = (re: RegExp) => Number(re.exec(text)?.[1] ?? 0)
+  // Vitest and Jest count files first, then tests: the `Tests` line is the one that says how many ran.
+  const counts = /^[ \t]*Tests:?[ \t]+.*\d.*$/m.exec(text)?.[0] ?? text
+  const n = (re: RegExp) => Number(re.exec(counts)?.[1] ?? 0)
   const passed = n(/(\d+) passed/i)
   const failed = n(/(\d+) failed/i) + n(/(\d+) errors?\b/i)
   const parts = [passed ? `${passed} passed` : '', failed ? `${failed} failed` : ''].filter(Boolean)
-  const firstFailure = /^(?:FAILED|FAIL|ERROR)\s+(\S+)/m.exec(text)?.[1]
+  const firstFailure = /^[ \t]*(?:FAILED|FAIL|ERROR)\s+(\S+)/m.exec(text)?.[1]
   const isOk = !isError && failed === 0
   return { isOk, summary: parts.join(', ') || (isOk ? 'ok' : 'failed'), firstFailure }
 }
@@ -233,6 +235,85 @@ async function refreshTree($: EngineInterface): Promise<void> {
 // The person's prompt as one short line: the task shown when Claude keeps no list.
 export const promptLine = (text: string): string =>
   text.trimStart().startsWith('<') ? 'Handling a background task result' : text.replace(/\s+/g, ' ').trim().slice(0, 160)
+
+// --- the session: facts other mods keep, gathered here so the band and the status line need not repeat them.
+
+type GitFacts = { ahead: number; behind: number; hasUpstream: boolean; staged: number; unstaged: number; untracked: number; conflicts: number }
+type CiFacts = { ref: string; text: string; tone: 'ok' | 'bad' | 'busy' | 'idle'; jobs?: { ok: number; bad: number; busy: number; wait: number } }
+type FactTone = 'ok' | 'warn' | 'bad' | 'info' | 'muted' | 'line'
+// A row of the section: a bar cut into parts, then the few words that go with it. No parts, no bar.
+type Fact = { key: string; label: string; parts: { n: number; tone: FactTone }[]; words: { text: string; tone: FactTone }[] }
+
+/** The bar's parts as cells: they fill the width, and a part that is there at all keeps at least one. */
+export const cells = (parts: readonly number[], width: number): number[] => {
+  const total = parts.reduce((a, b) => a + b, 0)
+  if (total <= 0) return parts.map(() => 0)
+  const out = parts.map(n => (n > 0 ? Math.max(1, Math.round((n / total) * width)) : 0))
+  const biggest = out.indexOf(Math.max(...out))
+  out[biggest] = Math.max(1, out[biggest]! + width - out.reduce((a, b) => a + b, 0))
+  return out
+}
+
+const gitFact = (g: GitFacts): Fact => {
+  const kinds = [
+    { n: g.conflicts, tone: 'bad' as const, mark: '!' },
+    { n: g.staged, tone: 'ok' as const, mark: '+' },
+    { n: g.unstaged, tone: 'warn' as const, mark: '~' },
+    { n: g.untracked, tone: 'info' as const, mark: '?' },
+  ].filter(k => k.n > 0)
+  const where = !g.hasUpstream ? 'not pushed' : [g.ahead ? `↑${g.ahead}` : '', g.behind ? `↓${g.behind}` : ''].filter(Boolean).join(' ')
+  return {
+    key: 'git',
+    label: 'git',
+    parts: kinds.length ? kinds : [{ n: 1, tone: 'line' }],
+    words: [...(kinds.length ? kinds.map(k => ({ text: `${k.mark}${k.n}`, tone: k.tone })) : [{ text: 'clean', tone: 'muted' as const }]), ...(where ? [{ text: where, tone: 'muted' as const }] : [])],
+  }
+}
+
+const ciFact = (c: CiFacts): Fact => {
+  const j = c.jobs
+  const tone = c.tone === 'busy' ? 'warn' : c.tone === 'idle' ? 'muted' : c.tone
+  if (!j || j.ok + j.bad + j.busy + j.wait === 0) return { key: 'ci', label: 'ci', parts: [{ n: 1, tone }], words: [{ text: `${c.ref} ${c.text}`, tone }] }
+  return {
+    key: 'ci',
+    label: 'ci',
+    parts: [{ n: j.ok, tone: 'ok' }, { n: j.bad, tone: 'bad' }, { n: j.busy, tone: 'warn' }, { n: j.wait, tone: 'line' }],
+    words: [
+      ...(j.bad ? [{ text: `✘${j.bad}`, tone: 'bad' as const }] : []),
+      { text: `✔${j.ok}/${j.ok + j.bad + j.busy + j.wait}`, tone: j.bad ? 'muted' : 'ok' },
+      { text: c.ref, tone: 'muted' },
+    ],
+  }
+}
+
+export const sessionFacts = (d: { turn?: string; lastTurnAt: number; ttl: number; now: number; git: GitFacts | null; ci: CiFacts | null }): Fact[] => {
+  const left = d.lastTurnAt && d.ttl ? Math.max(0, d.ttl - (d.now - d.lastTurnAt)) : null
+  const tone = left === null || left > d.ttl / 2 ? 'ok' : left > 600_000 ? 'warn' : 'bad'
+  return [
+    ...(d.git ? [gitFact(d.git)] : []),
+    ...(d.ci ? [ciFact(d.ci)] : []),
+    ...(left === null ? [] : [{ key: 'cache', label: 'cache', parts: [{ n: left, tone }, { n: d.ttl - left, tone: 'line' }] as Fact['parts'], words: [{ text: left ? `${Math.ceil(left / 60_000)}m` : 'cold', tone }] as Fact['words'] }]),
+    ...(d.turn ? [{ key: 'turn', label: 'turn', parts: [], words: [{ text: d.turn, tone: 'muted' as const }] }] : []),
+  ]
+}
+
+async function readFacts($: EngineInterface, at: number): Promise<Fact[]> {
+  const value = (r: unknown) => (r as { value?: unknown } | null)?.value
+  const turn = value(await $.state.get({ plugin: 'turn-meter', key: 'last' } as never).catch(() => null))
+  const lastTurnAt = value(await $.state.get({ plugin: 'prompt-deck', key: 'lastTurnAt' } as never).catch(() => null))
+  const deckNow = value(await $.state.get({ plugin: 'prompt-deck', key: 'now' } as never).catch(() => null))
+  const ttl = value(await $.state.get({ plugin: 'prompt-deck', key: 'ttl' } as never).catch(() => null))
+  const repo = value(await $.state.get({ plugin: 'prompt-deck', key: 'git' } as never).catch(() => null))
+  const ci = value(await $.state.get({ plugin: 'pipelines', key: 'line' } as never).catch(() => null))
+  return sessionFacts({
+    turn: typeof turn === 'string' ? turn : undefined,
+    lastTurnAt: Number(lastTurnAt ?? 0),
+    ttl: Number(ttl ?? 0),
+    now: Math.max(at, Number(deckNow ?? 0)),
+    git: (repo as GitFacts | null | undefined) ?? null,
+    ci: (ci as CiFacts | null | undefined) ?? null,
+  })
+}
 
 // --- the flow: a multi-step task the main agent reports through `progress`.
 
@@ -535,30 +616,6 @@ const jobCard = (j: Job, at: number, W: number): Drawn => {
 
 const agoOf = (ms: number): string => (ms < 60_000 ? 'now' : ms < 3_600_000 ? `${Math.round(ms / 60_000)}m ago` : `${Math.round(ms / 3_600_000)}h ago`)
 
-type Need = { kind: 'question' | 'failure' | 'review'; text: string }
-
-const needsCard = (items: Need[], W: number): Drawn => {
-  const H = 52 + items.length * 26
-  const color = (k: Need['kind']) => (k === 'question' ? P.gold : k === 'failure' ? P.fig : P.heather)
-  const name = (k: Need['kind']) => (k === 'question' ? 'asking you' : k === 'failure' ? 'failed' : 'to review')
-  const body =
-    ground(W, H) +
-    `<circle cx="22" cy="26" r="4" fill="${P.fig}"/>` +
-    `<text x="34" y="31" font-family="${SERIF}" font-size="16" font-weight="600" fill="${P.text}">Needs you</text>` +
-    `<text x="${W - 16}" y="31" font-size="12" font-weight="700" text-anchor="end" fill="${P.fig}">${items.length}</text>` +
-    items
-      .map((n, i) => {
-        const y = 60 + i * 26
-        return (
-          `<circle cx="22" cy="${y - 4}" r="3.5" fill="${color(n.kind)}"/>` +
-          `<text x="34" y="${y}" font-size="12.5" fill="${P.text}">${fit(n.text, W - 34 - 96, 12.5)}</text>` +
-          `<text x="${W - 16}" y="${y}" font-size="11" font-weight="600" text-anchor="end" fill="${color(n.kind)}">${name(n.kind)}</text>`
-        )
-      })
-      .join('')
-  return doc(W, H, body, `Needs you: ${items.map(n => `${name(n.kind)}: ${n.text}`).join('; ')}.`)
-}
-
 // The Files section: the project tree with the file being edited lit, or only the files this run changed.
 const treeCard = (rows: TreeRow[], rootName: string, sub: string, W: number): Drawn => {
   const shown = rows.slice(0, 40)
@@ -739,13 +796,13 @@ const emptyCard = (W: number): Drawn =>
 // --- the panel
 
 async function togglePane($: EngineInterface): Promise<boolean> {
-  if ((await $.ui.panes()).some(p => p.id === PANE)) {
-    await $.ui.close({ id: PANE })
-    return false
-  }
+  const own = (await $.ui.panes()).find(p => p.id === PANE)
+  if (own) await $.ui.close({ id: PANE })
+  // Behind another tab it is brought forward: only a pane in view is closed.
+  if (own?.isShown && own.isPlaced) return false
   const at = await $.clock.now()
   await update($, now, () => at)
-  await $.ui.open({ id: PANE, title: 'Activity' })
+  await $.ui.open({ id: PANE, title: 'Activity', backgroundColor: 'transparent' })
   return true
 }
 
@@ -753,16 +810,28 @@ async function togglePane($: EngineInterface): Promise<boolean> {
 async function autoOpen($: EngineInterface, key: string): Promise<void> {
   if ((await read($, openedFor)) === key) return
   await update($, openedFor, () => key)
-  await $.ui.open({ id: PANE, title: 'Activity' })
+  await $.ui.open({ id: PANE, title: 'Activity', backgroundColor: 'transparent' })
 }
 
-// The Assumptions pane is a tab behind this one; opening an open id only retitles it, so close and reopen to bring it forward.
+// Only the mod that holds a pane may open it, so its own command brings the Assumptions tab forward.
 async function showAssumptions($: EngineInterface): Promise<void> {
-  await $.ui.close({ id: 'assumption-log' })
-  await $.ui.open({ id: 'assumption-log', title: 'Assumptions', focus: true })
+  await $.command.run({ command: 'assumptions' })
+}
+
+// Pipelines opens itself soon after the start: this tab goes back in front of it, unless the person asked for that one.
+async function stayInFront($: EngineInterface): Promise<void> {
+  if (!(await $.ui.panes()).some(p => p.id === PANE && !p.isShown && p.isPlaced)) return
+  await $.ui.close({ id: PANE })
+  await $.ui.open({ id: PANE, title: 'Activity', backgroundColor: 'transparent' })
 }
 
 export const register: Register = on => {
+  on('ui.open', async ($, e, next) => {
+    const opened = await next(e)
+    if (e.id === 'pipelines' && !e.focus) $.clock.after(300, () => void stayInFront($))
+    return opened
+  })
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.tool.register({
@@ -820,7 +889,7 @@ export const register: Register = on => {
     })
     await $.command.register({
       name: 'subagents',
-      description: 'Show or hide the activity panel: tasks, background, agents, assumptions, files',
+      description: 'Show or hide the activity panel: tasks, session, background, agents, files',
     })
     await refreshTree($)
     // Always on: the panel opens with the session.
@@ -1101,14 +1170,10 @@ export const register: Register = on => {
     const fl = await read($, files)
     const ck = await read($, checks)
     const usage = await $.session.usage().catch(() => null)
+    const facts = await readFacts($, at)
     const fold = await read($, collapsed)
     const isOpen = (k: string) => !fold.includes(k)
     const flip = (k: string) => update($, collapsed, l => (l.includes(k) ? l.filter(x => x !== k) : [...l, k]))
-    // What waits on the person: a question being asked, failures of this turn.
-    const needs: Need[] = [
-      ...cs.filter(c => c.tool === 'AskUserQuestion' && c.status === 'running').map(c => ({ kind: 'question' as const, text: c.summary.replace(/^AskUserQuestion\s*/, '') || 'a question' })),
-      ...cs.filter(c => c.status === 'failed' && c.startedAt >= m.turnStartedAt).slice(-3).map(c => ({ kind: 'failure' as const, text: `${c.tool}: ${c.error ?? 'failed'}` })),
-    ]
     // Kept by the assumption-log mod; reviewed in its own pane.
     const asm = await $.state.get({ plugin: 'assumption-log', key: 'items' } as never).catch(() => null)
     const asmItems = (asm as { value?: AsmItem[] } | null)?.value ?? []
@@ -1201,8 +1266,27 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           {item('head', headCard(f, list, planned.length, W, jobsRun.length, usage?.cost?.usd, nowCalls.length > 0 || m.isWorking))}
-          {needs.length > 0 && section('needs', 'Needs you', needs.length, () => needsCard(needs, W))}
-
+          {facts.length > 0 && (
+            <Box key="session" flexDirection="column" marginBottom={1}>
+              {facts.map(x => (
+                <Box key={`fact-${x.key}`} gap={1} alignItems="center">
+                  <Box width={6} flexShrink={0}><Text dimColor>{x.label}</Text></Box>
+                  {x.parts.length > 0 && (
+                    <Box width="45%" height={0.3} flexShrink={0} backgroundColor="promptBorder">
+                      {cells(x.parts.map(p => p.n), 100).map((n, i) =>
+                        n > 0 && x.parts[i]!.tone !== 'line' ? <Box key={`part-${i}`} width={`${n}%`} height={0.3} backgroundColor={T[x.parts[i]!.tone]} /> : null,
+                      )}
+                    </Box>
+                  )}
+                  <Text wrap="truncate-end">
+                    {x.words.map((w, i) => (
+                      <Text key={`word-${i}`} color={T[w.tone]}>{i ? ' ' : ''}{w.text}</Text>
+                    ))}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
+          )}
           {pill('tasks', 'Tasks', td.length ? td.length - tdDone : nowCalls.length, P.clay, canClearTasks ? <Button key="clear-tasks" label="Clear finished" plain onPress={clearTasks} /> : undefined)}
           {isOpen('tasks') && nowCalls.length === 0 && td.length === 0 && planned.length === 0 && !current && none('tasks-none', 'No task list yet.')}
           {isOpen('tasks') && current && (
@@ -1255,9 +1339,10 @@ export const register: Register = on => {
 
     // Terminal: the same sections as text, each under a header that folds it.
     const rule = (k: string) => <Text key={`rule-${k}`} color={T.line}>{'─'.repeat(Math.max(8, e.props.bodyColumns - 1))}</Text>
+    // The first header sits flush under the pane's top edge: no gap, no rule above it.
     const head = (k: string, title: string, sub: string, color: string) => (
-      <Box key={`head-${k}`} flexDirection="column" marginTop={1}>
-        {rule(k)}
+      <Box key={`head-${k}`} flexDirection="column" marginTop={k === 'tasks' ? 0 : 1}>
+        {k !== 'tasks' && rule(k)}
         <Button key={`fold-${k}`} plain onPress={() => flip(k)}>
           <Text color={color} bold>
             {isOpen(k) ? '▾' : '▸'} ● {title}
@@ -1403,14 +1488,6 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" width={e.props.bodyColumns} paddingRight={1} minHeight={e.props.scroll.bodyRows} backgroundColor={PANE_BG}>
-        {f && !f.isFinished && (
-          <Text wrap="wrap">
-            <Text color={T.clay} bold>{f.title}</Text>
-            <Text color={T.muted}> · {label(f, running.length)}</Text>
-          </Text>
-        )}
-        {needs.map((n, i) => li(`need-${i}`, '!', `${n.kind === 'question' ? 'asking you' : 'failed'}: ${n.text}`, 0, T.bad))}
-
         {head('tasks', 'TASKS', tasksSub, T.clay)}
         {isOpen('tasks') && (
           <Box flexDirection="column">
@@ -1457,58 +1534,56 @@ export const register: Register = on => {
           </Box>
         )}
 
-        {head('background', 'BACKGROUND', `${jobsRun.length} running`, T.info)}
-        {isOpen('background') && (
+        {(facts.length > 0 || usage?.cost) && head('session', 'SESSION', usage?.cost ? `$${usage.cost.usd.toFixed(2)}` : '', T.ok)}
+        {facts.length > 0 && isOpen('session') && (
           <Box flexDirection="column">
-            {js.length === 0 && dim('bg-none', 'nothing in the background')}
-            {[...jobsRun, ...jobsDone.slice(0, 5)].map(j =>
-              li(
-                `job-${j.id}`,
-                <Text color={COLOR[j.status]}>{GLYPH[j.status]}</Text>,
-                <Text>
-                  <Text color={j.status === 'running' ? undefined : T.muted}>{j.label}</Text>
-                  <Text color={j.kind === 'monitor' ? T.heather : T.info}> ▪ {j.kind}</Text>
-                  <Text color={T.muted}>
-                    {' '}
-                    · {fmtTime(elapsed({ startedAt: j.startedAt, endedAt: j.endedAt } as Run, at))}
-                    {j.tail?.length ? ` · ${j.tail[j.tail.length - 1]}` : ''}
-                  </Text>
-                </Text>,
-              ),
-            )}
-            {jobsDone.length > 0 && action('clear-jobs', 'Clear finished', clearJobs)}
+            {facts.map(x => (
+              <Box key={`fact-${x.key}`} paddingLeft={2}>
+                <Text wrap="truncate-end">
+                  <Text color={T.muted}>{x.label.padEnd(6)}</Text>
+                  {cells(x.parts.map(p => p.n), barW).map((n, i) => (
+                    <Text key={`part-${i}`} color={T[x.parts[i]!.tone]}>{(x.parts[i]!.tone === 'line' ? '─' : '━').repeat(n)}</Text>
+                  ))}
+                  {x.words.map((w, i) => (
+                    <Text key={`word-${i}`} color={T[w.tone]}>{i || x.parts.length ? ' ' : ''}{w.text}</Text>
+                  ))}
+                </Text>
+              </Box>
+            ))}
           </Box>
         )}
 
-        {head('agents', 'AGENTS', `${running.length} running`, T.heather)}
-        {isOpen('agents') && (
+        {js.length > 0 && head('background', 'BACKGROUND', `${jobsRun.length} running`, T.info)}
+        {js.length > 0 && isOpen('background') && (
           <Box flexDirection="column">
-            {list.length === 0 && dim('agents-none', 'no agents this session')}
+            {[...jobsRun, ...jobsDone.slice(0, 3)].map(j => (
+              <Box key={`job-${j.id}`} paddingLeft={2}>
+                <Text wrap="truncate-end">
+                  <Text color={COLOR[j.status]}>{GLYPH[j.status]} </Text>
+                  <Text color={T.muted}>{fmtTime(elapsed({ startedAt: j.startedAt, endedAt: j.endedAt } as Run, at))} </Text>
+                  <Text color={j.status === 'running' ? undefined : T.muted}>{j.label}</Text>
+                  {j.status === 'running' && j.tail?.length ? <Text color={T.muted}> · {j.tail[j.tail.length - 1]}</Text> : null}
+                </Text>
+              </Box>
+            ))}
+            {jobsDone.length > 0 && action('clear-jobs', jobsDone.length > 3 ? `Clear ${jobsDone.length} finished` : 'Clear finished', clearJobs)}
+          </Box>
+        )}
+
+        {list.length > 0 && head('agents', 'AGENTS', `${running.length} running`, T.heather)}
+        {list.length > 0 && isOpen('agents') && (
+          <Box flexDirection="column">
             {running.map(runRow)}
             {finished.map(runRow)}
             {finished.length > 0 && action('clear-agents', 'Clear finished', clearAgents)}
           </Box>
         )}
 
-        {head('assumptions', 'ASSUMPTIONS', `${toReview} to review`, T.warn)}
-        {isOpen('assumptions') && (
-          <Box flexDirection="column">
-            {asmItems.length === 0 && dim('asm-none', 'none logged yet')}
-            {asmItems
-              .filter(a => a.status === 'open')
-              .slice(-5)
-              .reverse()
-              .map(a =>
-                li(
-                  `asm-${a.id}`,
-                  <Text color={T.warn}>◇</Text>,
-                  <Text>
-                    <Text color={T.warn}>A{a.id}</Text> {a.text}
-                  </Text>,
-                ),
-              )}
-            {asmItems.length > 0 && toReview === 0 && dim('asm-done', 'all reviewed')}
-            {asmItems.length > 0 && action('review', 'Review assumptions', () => showAssumptions($))}
+        {toReview > 0 && (
+          <Box key="asm" marginTop={1}>
+            <Button key="review" plain onPress={() => showAssumptions($)}>
+              <Text color={T.warn}>◇ {toReview} assumption{toReview === 1 ? '' : 's'} to review ›</Text>
+            </Button>
           </Box>
         )}
 
@@ -1536,56 +1611,6 @@ export const register: Register = on => {
               </Text>,
             ),
           )}
-        <Text color={T.muted}>[debug] rows {e.props.scroll.bodyRows} · cols {e.props.bodyColumns} · {e.props.placement}</Text>
-      </Box>
-    )
-  })
-
-  // The flow's progress bar when one is reported; else one line while subagents run.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) return next(e)
-    const f = await read($, flow)
-    const list = await read($, runs)
-    const running = list.filter(r => r.status === 'running')
-    const bg = (await read($, jobs)).filter(j => j.status === 'running')
-    if (!f && running.length === 0 && bg.length === 0) return next(e)
-    const { Box, Text, Button } = $.ui.resolve(e)
-
-    if (f) {
-      const color = f.isFinished ? 'ansi256(10)' : ACCENT
-      const cols = e.props.bodyColumns
-      const titleW = Math.max(8, Math.min(30, f.title.length + 2, Math.floor(cols / 3)))
-      const width = Math.max(6, Math.min(40, cols - titleW - 32))
-      return (
-        <Box flexDirection="row" gap={2}>
-          <Box width={titleW} flexShrink={0}>
-            <Text color={color}>● </Text>
-            <Text wrap="truncate-end">{f.title}</Text>
-          </Box>
-          <Text color={color}>{bar(ratio(f) * 100, width)}</Text>
-          <Text bold>{label(f, running.length)}</Text>
-          <Text dimColor>{Math.round(ratio(f) * 100)}%</Text>
-          <Button
-            key="panel"
-            label={`×${list.length + plannedOf(f, list).length}`}
-            plain
-            onPress={() => void togglePane($)}
-          />
-          <Button key="dismiss" label="✕" plain role="dismiss" onPress={() => update($, flow, () => null)} />
-        </Box>
-      )
-    }
-
-    const at = await read($, now)
-    const since = Math.min(...running.map(r => r.startedAt), ...bg.map(j => j.startedAt))
-    return (
-      <Box flexDirection="row" gap={1}>
-        <Text color={ACCENT}>●</Text>
-        <Text wrap="truncate-end">
-          {running.length + bg.length} running: {[...running.map(r => r.description || r.type), ...bg.map(j => j.label)].join(', ')}
-        </Text>
-        <Text dimColor>{fmtTime(Math.max(0, at - since))}</Text>
-        <Button key="panel" label="Panel" plain onPress={() => void togglePane($)} />
       </Box>
     )
   })
