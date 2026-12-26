@@ -1,6 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { cells, flowTodos, outText, promptLine, parseChanged, readCheck, readTodos, sessionFacts, settleJobs, syncJobs } from '../hooks/register'
+import { adoptRuns, agyRuns, followJobs } from '../hooks/agy'
 import { buildTree } from '../hooks/tree'
 
 const SCROLL = { offset: 0, bodyRows: 20 }
@@ -319,4 +320,52 @@ test('the terminal pane has no title line and no failed calls above Tasks', asyn
   const drawn = JSON.stringify(await pane.drawn())
   expect(drawn).not.toContain('failed: ')
   expect(drawn).not.toContain('Ship it')
+})
+
+test('finds Antigravity runs in a shell command, and only real ones', () => {
+  expect(agyRuns('cd /repo; T=/tmp/agy; agy --mode auto --model gemini-helium-high --print-timeout 60m --print "$(cat $T/a.txt)" > $T/out.txt 2>&1; echo "exit $?"')).toEqual([
+    { model: 'gemini-helium', effort: 'high', log: '/tmp/agy/out.txt' },
+  ])
+  expect(agyRuns('T=/tmp/x; for m in gemini-helium-medium gemini-4-neon-medium; do ( agy --model $m --print "hi" > $T/$m.txt 2>&1 ) & done; wait')).toEqual([
+    { model: 'gemini-helium', effort: 'medium', log: '/tmp/x/gemini-helium-medium.txt' },
+    { model: 'gemini-4-neon', effort: 'medium', log: '/tmp/x/gemini-4-neon-medium.txt' },
+  ])
+  expect(agyRuns('agy -p "look around"')).toEqual([{ model: 'gemini', effort: undefined, log: undefined }])
+  for (const no of ['agy models', 'agy usage; agy --help', 'echo "agy --print x"', "cat > n.md <<'EOF'\nagy --print x\nEOF\nls", 'rg agy --print'])
+    expect(agyRuns(no)).toEqual([])
+})
+
+test('an Antigravity run in the background is an agent, in blue, until its task ends', async ($, on) => {
+  mock.clock(on, { now: 1000 })
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('tool.call', { tool: 'Bash' } as never, () => ({ result: 'ok', text: 'Command running in background with ID: bg77' }) as never)
+  on('prompt.submit', (_$: unknown, e: { text: string }) => ({ text: e.text }) as never)
+  await $.tool.call({ tool: 'Bash', command: 'agy --model gemini-helium-high --print "go"', description: 'Build the menus', run_in_background: true } as never)
+
+  for (const surface of SURFACES) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    expect(await shows(pane, surface, surface === 'terminal' ? /gemini-helium/ : /Running: Build the menus\. Antigravity, gemini-helium, thinking high/)).toBe(true)
+    expect(JSON.stringify(await pane.drawn())).toContain('#3584e4')
+    // Drawn once: not in the background list as well, and with no made-up context.
+    expect(await shows(pane, surface, surface === 'terminal' ? /BACKGROUND/ : /Running background task/)).toBe(false)
+    expect(await shows(pane, surface, /ctx/)).toBe(false)
+    await pane.unmount()
+  }
+
+  await $.prompt.submit({ text: '<task-id>bg77</task-id><status>completed</status>', origin: { kind: 'task-notification' } } as never)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shows(pane, 'desktop', /Done: Build the menus/)).toBe(true)
+  await pane.press({ key: 'clear' })
+  expect(await shows(pane, 'desktop', /Build the menus/)).toBe(false)
+  await pane.unmount()
+})
+
+test('an Antigravity run that was already going is picked up from the engine\'s task list', () => {
+  const task = { id: 'bg1', type: 'shell', description: 'Levels', command: 'agy --model gemini-helium-medium -p "go"' }
+  const list = adoptRuns([], [task, { id: 'bg2', type: 'shell', description: 'tests', command: 'npm test' }], 5)
+  expect(list).toHaveLength(1)
+  expect(list[0]).toMatchObject({ taskId: 'bg1', model: 'gemini-helium', effort: 'medium', status: 'running' })
+  expect(adoptRuns(list, [task], 6)).toHaveLength(1)
+  const job = { id: 'x', taskId: 'bg1', kind: 'shell' as const, label: '', startedAt: 5, endedAt: 9, status: 'failed' as const }
+  expect(followJobs(list, [job])[0]).toMatchObject({ status: 'failed', endedAt: 9 })
 })

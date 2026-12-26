@@ -39,6 +39,10 @@ export type Run = {
   tokens?: number
   /** The last tool the subagent called, as one short line. */
   activity?: string
+  /** An Antigravity (`agy`) run in the background: the shell task it runs in. */
+  taskId?: string
+  /** The file an Antigravity run writes its messages to. */
+  log?: string
 }
 
 /** One tool call of the main conversation. */

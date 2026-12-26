@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, ModelUsage, Register } from 'claude-code'
 
 import type { Call, Check, FileEdit, Flow, Job, Main, Phase, PlannedTask, Run, RunStatus, Todo } from '../types'
+import { adoptRuns, agyRuns, followJobs, newRuns } from './agy'
 import { buildTree, editCounts, toRelative, type TreeRow } from './tree'
 
 const runs = atom({ plugin: 'agent-panel', key: 'runs' } as const, [])
@@ -38,7 +39,7 @@ const ACCENT = '#ff7800'
 const GLYPH: Record<RunStatus, string> = { running: '●', done: '✓', failed: '✗' }
 const COLOR: Record<RunStatus, string> = { running: ACCENT, done: 'ansi256(10)', failed: 'ansi256(9)' }
 // Terminal colors: Claude's palette in mid tones, the same as prompt-deck's band.
-const T = { clay: ACCENT, ok: '#8ff0a4', bad: '#f66151', info: '#99c1f1', warn: '#ffa348', heather: '#dc8add', muted: '#9a9996', line: '#4f4f4f' } as const
+const T = { clay: ACCENT, ok: '#8ff0a4', bad: '#f66151', info: '#99c1f1', warn: '#ffa348', heather: '#dc8add', muted: '#9a9996', line: '#4f4f4f', gemini: '#3584e4' } as const
 const MAX_TREE_ROWS = 150
 // Colors follow the Kitty theme (~/.config/kitty/current-theme.conf): its background and ANSI palette.
 const PANE_BG = 'transparent'
@@ -52,8 +53,9 @@ const effortDots = (e?: string): string => {
   const n = effortLevel(e) + 1
   return '●'.repeat(n) + '○'.repeat(EFFORTS.length - n)
 }
+const isGemini = (id: string): boolean => /gemini/i.test(id)
 const modelColor = (id: string): string =>
-  /haiku/i.test(id) ? T.ok : /sonnet/i.test(id) ? T.info : /opus/i.test(id) ? T.clay : /fable/i.test(id) ? T.heather : T.muted
+  isGemini(id) ? T.gemini : /haiku/i.test(id) ? T.ok : /sonnet/i.test(id) ? T.info : /opus/i.test(id) ? T.clay : /fable/i.test(id) ? T.heather : T.muted
 const loadColor = (pct: number): string => (pct >= 80 ? T.bad : pct >= 50 ? T.warn : T.ok)
 
 type ProgressInput = {
@@ -412,6 +414,7 @@ const iconOf = (type: string): IconName =>
   : /plan|architect/i.test(type) ? 'list'
   : /review|security|hunter|analy/i.test(type) ? 'shield'
   : /guide|doc|comment/i.test(type) ? 'book'
+  : /antigravity/i.test(type) ? 'terminal'
   : 'spark'
 
 const hueOf = (s: string): string => hues()[[...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 6]!
@@ -455,7 +458,7 @@ const ground = (W: number, H: number, dashed = false): string =>
   `<rect x="0.75" y="0.75" width="${W - 1.5}" height="${H - 1.5}" rx="14" fill="${P.card}" stroke="${P.line}" stroke-width="1.5"${dashed ? ' stroke-dasharray="5 5"' : ''}/>`
 
 const runCard = (r: Run, at: number, W: number): Drawn => {
-  const tone = toneOf(r.status)
+  const tone = r.status === 'running' && isGemini(r.model) ? T.gemini : toneOf(r.status)
   const ctx = r.contextMax ? Math.min(100, Math.round((r.contextTokens / r.contextMax) * 100)) : 0
   const prog =
     r.status === 'done' ? 100 : r.stepTotal ? Math.min(100, Math.round(((r.stepDone ?? 0) / r.stepTotal) * 100)) : null
@@ -468,13 +471,15 @@ const runCard = (r: Run, at: number, W: number): Drawn => {
   const lineB = r.activity ? `${r.status === 'running' ? '›' : 'last'} ${r.activity}` : ''
   const label = r.status === 'running' ? 'Running' : r.status === 'done' ? 'Done' : 'Failed'
   const time = fmtTime(elapsed(r, at))
-  const H = 158
+  // Runs outside Claude Code report no context: no bar, a shorter card.
+  const hasBar = r.contextMax > 0 || prog !== null
+  const H = hasBar ? 158 : 135
   const barW = W - 32 - 44
   const main = prog ?? ctx
 
   const body =
     ground(W, H) +
-    `<rect x="16" y="16" width="40" height="40" rx="12" fill="${hueOf(r.type)}"/>` +
+    `<rect x="16" y="16" width="40" height="40" rx="12" fill="${isGemini(r.model) ? T.gemini : hueOf(r.type)}"/>` +
     glyph(iconOf(r.type), 24, 24, 24) +
     `<text x="68" y="33" font-family="${SERIF}" font-size="16" font-weight="600" fill="${P.text}">${fit(title, W - 68 - 16 - 84, 16)}</text>` +
     `<text x="68" y="51" font-size="11.5" fill="${P.muted}">${fit(`${r.type} · ${modelName(r.model)}`, W - 68 - 16 - 84, 11.5)}</text>` +
@@ -486,24 +491,25 @@ const runCard = (r: Run, at: number, W: number): Drawn => {
     `<text x="16" y="79" font-size="13" font-weight="600" fill="${P.text}">${fit(lineA, W - 32, 13)}</text>` +
     (lineB ? `<text x="16" y="97" font-size="11" font-family="${MONO}" fill="${P.muted}">${fit(lineB, W - 32, 11)}</text>` : '') +
     // progress: the task's own steps; the thin bar under it is the context
-    meter(16, 108, barW, 8, main, tone) +
-    `<text x="${W - 16}" y="116" font-size="12" font-weight="700" text-anchor="end" fill="${P.text}">${main}%</text>` +
-    (prog === null ? '' : meter(16, 122, barW, 3, ctx, P.sky)) +
+    (hasBar
+      ? meter(16, 108, barW, 8, main, tone) +
+        `<text x="${W - 16}" y="116" font-size="12" font-weight="700" text-anchor="end" fill="${P.text}">${main}%</text>`
+      : '') +
+    (prog === null || !r.contextMax ? '' : meter(16, 122, barW, 3, ctx, P.sky)) +
     chips(
       [
         ...(r.effort ? [[`Thinking ${r.effort}`, P.heather] as const] : []),
-        [`ctx ${ctx}% · ${fmtTokens(r.contextTokens)}`, P.sky],
-        [`${r.requests} req`, P.gold],
+        ...(r.contextMax ? [[`ctx ${ctx}% · ${fmtTokens(r.contextTokens)}`, P.sky] as const, [`${r.requests} req`, P.gold] as const] : []),
         ...(r.tokens ? [[`${fmtTokens(r.tokens)} tok`, P.muted] as const] : []),
         [time, P.olive],
       ],
       16,
-      131,
+      hasBar ? 131 : 108,
       W - 16,
     )
   const alt =
     `${label}: ${title}. ${r.type}, ${modelName(r.model)}${r.effort ? `, thinking ${r.effort}` : ''}. ` +
-    `${lineA}. ${lineB ? lineB + '. ' : ''}${prog === null ? 'Context' : 'Progress'} ${main}%. ${time}.`
+    `${lineA}. ${lineB ? lineB + '. ' : ''}${hasBar ? `${prog === null ? 'Context' : 'Progress'} ${main}%. ` : ''}${time}.`
   return doc(W, H, body, alt)
 }
 
@@ -825,6 +831,19 @@ async function stayInFront($: EngineInterface): Promise<void> {
   await $.ui.open({ id: PANE, title: 'Activity', backgroundColor: 'transparent' })
 }
 
+// Finished agents leave; so does the background task a finished Antigravity run was.
+async function clearFinishedRuns($: EngineInterface): Promise<void> {
+  const gone = (await read($, runs)).filter(r => r.status !== 'running').map(r => r.taskId)
+  await update($, jobs, l => l.filter(j => !j.taskId || !gone.includes(j.taskId)))
+  await update($, runs, l => l.filter(r => r.status === 'running'))
+}
+
+// Antigravity runs in the background end with their task.
+async function followTasks($: EngineInterface): Promise<void> {
+  const js = await read($, jobs)
+  await update($, runs, l => followJobs(l, js))
+}
+
 export const register: Register = on => {
   on('ui.open', async ($, e, next) => {
     const opened = await next(e)
@@ -907,6 +926,11 @@ export const register: Register = on => {
             const tail = await tailOf($, j.outputPath!)
             if (tail.length) await update($, jobs, l => l.map(x => (x.id === j.id ? { ...x, tail } : x)))
           }
+          // An Antigravity run writes what it is doing to its report file.
+          for (const r of (await read($, runs)).filter(r => r.status === 'running' && r.log)) {
+            const line = (await tailOf($, r.log!)).at(-1)
+            if (line) await update($, runs, l => l.map(x => (x.id === r.id ? { ...x, activity: line } : x)))
+          }
         }
         const at = await $.clock.now()
         await update($, now, () => at)
@@ -928,7 +952,7 @@ export const register: Register = on => {
     const input = e as unknown as ProgressInput
     if (isNewFlow(await read($, flow), input) && input.title !== undefined) {
       // A new flow starts with a clean list; subagents still running stay.
-      await update($, runs, list => list.filter(r => r.status === 'running'))
+      await clearFinishedRuns($)
     }
     const f = await update($, flow, prev => merge(prev, input))
     if (f && input.tasks?.length) await autoOpen($, f.title)
@@ -979,6 +1003,11 @@ export const register: Register = on => {
       if (next_.length) await autoOpen($, 'session')
     }
 
+    // A shell call: Bash, or PowerShell on Windows.
+    const isShell = e.tool === 'Bash' || e.tool === 'PowerShell'
+    const agy = isShell ? newRuns(agyRuns(String(rec.command ?? '')), id, String(rec.description || 'Antigravity run'), start) : []
+    if (agy.length) await update($, runs, l => [...l, ...agy].slice(-50))
+
     const result = await next(e)
 
     const end = await $.clock.now()
@@ -1001,8 +1030,6 @@ export const register: Register = on => {
       )
       if (status === 'done' && e.tool === 'Write') await update($, tree, l => (l.includes(path) ? l : [...l, path]))
     }
-    // A shell call: Bash, or PowerShell on Windows.
-    const isShell = e.tool === 'Bash' || e.tool === 'PowerShell'
     if (isShell && rec.run_in_background !== true && CHECK_CMD.test(String(rec.command ?? ''))) {
       const command = String(rec.command).replace(/\s+/g, ' ').trim().slice(0, 100)
       const check: Check = { id, command, at: end, ...readCheck(command, text, status === 'failed') }
@@ -1027,9 +1054,15 @@ export const register: Register = on => {
       await update($, jobs, l => [...l, job].slice(-30))
       await autoOpen($, 'session')
     }
+    if (agy.length) {
+      // In the background it goes on; else it ended with the call.
+      const taskId = isBg && status === 'done' ? bgId ?? TASK_ID.exec(text)?.[1] : undefined
+      await update($, runs, l => l.map(r => (!agy.some(a => a.id === r.id) ? r : taskId ? { ...r, taskId } : { ...r, status, endedAt: end })))
+    }
     if (STOPPERS.includes(e.tool)) {
       const target = String(rec.task_id ?? rec.shell_id ?? rec.bash_id ?? '')
       if (target) await update($, jobs, l => settleJobs(l, `${target} killed`, end))
+      await followTasks($)
     }
     if (e.tool === 'TaskCreate' || e.tool === 'TaskUpdate') await update($, todosAt, () => end)
     if (e.tool === 'TaskCreate') {
@@ -1052,6 +1085,7 @@ export const register: Register = on => {
     if (e.origin?.kind === 'task-notification') {
       const at = await $.clock.now()
       await update($, jobs, l => settleJobs(l, e.text, at))
+      await followTasks($)
     }
     return next(e)
   })
@@ -1063,6 +1097,8 @@ export const register: Register = on => {
     if (tasks) {
       const at = await $.clock.now()
       await update($, jobs, l => syncJobs(l, tasks, at))
+      await update($, runs, l => adoptRuns(l, tasks, at))
+      await followTasks($)
     }
     return next(e)
   })
@@ -1164,7 +1200,8 @@ export const register: Register = on => {
     const m = await read($, main)
     const cs = await read($, calls)
     const tdAll = await read($, todos)
-    const js = await read($, jobs)
+    // An Antigravity run is drawn as an agent, not as a background task too.
+    const js = (await read($, jobs)).filter(j => !j.taskId || !list.some(r => r.taskId === j.taskId))
     const jobsRun = js.filter(j => j.status === 'running').reverse()
     const jobsDone = js.filter(j => j.status !== 'running').reverse()
     const fl = await read($, files)
@@ -1192,7 +1229,7 @@ export const register: Register = on => {
     const tdDone = td.filter(t => t.status === 'completed').length
     const nowCalls = cs.filter(c => c.status === 'running').reverse()
     const openC = await read($, openCalls)
-    const clearAgents = () => update($, runs, l => l.filter(r => r.status === 'running'))
+    const clearAgents = () => clearFinishedRuns($)
     const clearJobs = () => update($, jobs, l => l.filter(j => j.status === 'running'))
     // Finished tasks leave; so does a finished reported plan.
     const hasFinishedFlow = !!f && (f.isFinished || (f.total > 0 && f.done >= f.total))
@@ -1394,7 +1431,7 @@ export const register: Register = on => {
       const pct = r.contextMax ? Math.min(100, Math.round((r.contextTokens / r.contextMax) * 100)) : 0
       // The task's own progress when the subagent reports steps; else its context load.
       const progress = r.status === 'done' ? 1 : r.stepTotal ? Math.min(1, (r.stepDone ?? 0) / r.stepTotal) : null
-      const tone = r.status === 'done' ? T.ok : r.status === 'failed' ? T.bad : T.clay
+      const tone = r.status === 'done' ? T.ok : r.status === 'failed' ? T.bad : isGemini(r.model) ? T.gemini : T.clay
       const accent = <Text color={tone}>▍ </Text>
       const note = [r.stepTotal ? `${r.stepDone ?? 0}/${r.stepTotal}${r.stepNote ? ' ' + r.stepNote : ''}` : '', r.status === 'running' ? r.activity : '']
         .filter(Boolean)
@@ -1417,13 +1454,15 @@ export const register: Register = on => {
             {r.effort ? <Text color={effortColor(r.effort)}>{'  '}{effortDots(r.effort)} {r.effort}</Text> : null}
             <Text color={T.muted}>  {r.type}</Text>
           </Text>
-          <Text wrap="truncate-end">
-            {accent}
-            {'  '}
-            {meter(progress === null ? pct : progress * 100, barW, progress === null ? loadColor(pct) : tone)}
-            <Text color={loadColor(pct)}> {pct}%</Text>
-            <Text color={T.muted}> ctx · {r.requests} req</Text>
-          </Text>
+          {r.contextMax ? (
+            <Text wrap="truncate-end">
+              {accent}
+              {'  '}
+              {meter(progress === null ? pct : progress * 100, barW, progress === null ? loadColor(pct) : tone)}
+              <Text color={loadColor(pct)}> {pct}%</Text>
+              <Text color={T.muted}> ctx · {r.requests} req</Text>
+            </Text>
+          ) : null}
           {note ? (
             <Text wrap="truncate-end" color={T.muted}>
               {accent}
